@@ -19,32 +19,38 @@ namespace MowProducerPriority
     {
         internal const float DefaultDays = 1f, MinDays = 0f, MaxDays = 3f;
 
+        // Concrete ties may be kept up to 10 days (a concrete tie is 700 pounds against wood's 200, so the same count of
+        // ties is a much bigger pile). Every other slot keeps 0 to 3. MaxFor is the one place the limit is chosen.
+        internal const float MaxDaysConcreteTies = 10f;
+        internal static float MaxFor(int slot) => slot == ConcreteTies ? MaxDaysConcreteTies : MaxDays;
+
         // Room or stock under this is treated as none, so a pile that is full but for a rounding crumb isn't topped up (and
         // its storage dictionary rewritten and sent to every player) every tick. One unit: a tie plant at T1 makes about 33
         // pounds a tick, so nothing real is held back by it.
         internal const float MinMove = 1f;
 
-        // 0.2.0: one reserve size per load type. A load a plant both ships and sells to MoW cars has a setting of its own
+        // One reserve size per load type. A load a plant both ships and sells to MoW cars has a setting of its own
         // (the stock map's ties, ballast and concrete; 1.0.0 adds rails and bridge parts, which a map mod's
         // plant may sell); any other load (another map's plant) uses the "other" one, which is the old single Reserve's key, so an
         // old settings.json still means something. TypeOf is the slot of a load id.
-        internal const int Ties = 0, Ballast = 1, Concrete = 2, Rails = 3, Bridge = 4, Other = 5, TypeCount = 6;
+        internal const int Ties = 0, Ballast = 1, Concrete = 2, Rails = 3, Bridge = 4, ConcreteTies = 5, Other = 6, TypeCount = 7;
         // the stock map's pairs are sylva-ties "rr/ties" and dillsboro-quarry "rr/ballast" and "rr/concrete" (Map.json: each
         // an IndustryLoader and an IndustrySeller on the load; no other industry has a seller). Rails and the two bridge-parts
         // loads are stock load ids (AssetPacksCore/loads/Definitions.json) that no stock plant sells; a data mod's plant does.
-        // Each slot lists the exact load ids it covers (never a prefix match). Ties also covers the Concrete Ties data mod's
-        // "ashenmare/concrete-tie", so ties of any kind share the Ties size. Slot Other has no list.
+        // Each slot lists the exact load ids it covers (never a prefix match). The Concrete Ties data mod's
+        // "ashenmare/concrete-tie" has its own slot (ConcreteTies, 0 to 10 days; older versions had it in Ties). Slot Other has no list.
         internal static readonly string[][] TypeLoadIds =
         {
-            new[] { "rr/ties", "ashenmare/concrete-tie" },
+            new[] { "rr/ties" },
             new[] { "rr/ballast" },
             new[] { "rr/concrete" },
             new[] { "rr/rails" },
             new[] { "rr/bridge-parts-steel", "rr/bridge-parts-wood" },
+            new[] { "ashenmare/concrete-tie" },
         };
         // The settings.json key of each slot. The last is the key 0.1.x wrote.
-        internal static readonly string[] TypeKeys = { "reserveDaysTies", "reserveDaysBallast", "reserveDaysConcrete", "reserveDaysRails", "reserveDaysBridge", "reserveDays" };
-        internal static readonly string[] TypeNames = { "ties", "ballast", "concrete", "rails", "bridge parts", "other loads" };
+        internal static readonly string[] TypeKeys = { "reserveDaysTies", "reserveDaysBallast", "reserveDaysConcrete", "reserveDaysRails", "reserveDaysBridge", "reserveDaysConcreteTies", "reserveDays" };
+        internal static readonly string[] TypeNames = { "ties", "ballast", "concrete", "rails", "bridge parts", "concrete ties", "other loads" };
 
         internal static int TypeOf(string loadId)
         {
@@ -58,33 +64,48 @@ namespace MowProducerPriority
         // file had one), else the default. `own` is the type's value when its key is in the file, `legacy` the old key's.
         internal static float Inherit(float? own, float? legacy) => own ?? legacy ?? DefaultDays;
 
+        // A file without the concrete ties key takes the Ties size it has, as older versions used it (Ties' own
+        // clamp, so a hand-set 5 on Ties still means 3 days for the concrete ties, not 5). `own` is the key's value when
+        // the file has it.
+        internal static float InheritConcreteTies(float? own, float ties) => own ?? ClampDays(ties, Ties);
+
         // The largest of the sizes: what the feed's top-level reserveDays says for readers that know one number. It is 0
         // only when every size is 0, so "off" still reads right.
         internal static float Largest(float[] days)
         {
             float best = 0f;
-            if (days != null) foreach (float d in days) { float c = ClampDays(d); if (c > best) best = c; }
+            if (days != null) for (int i = 0; i < days.Length; i++) { float c = ClampDays(days[i], i); if (c > best) best = c; }
             return best;
         }
 
-        // The Reserve setting as the mod uses it: 0 to 3 days, anything unreadable (NaN) the default.
-        internal static float ClampDays(float days)
+        // The same for sizes given with the slot each belongs to (the piles found, which may repeat a slot).
+        internal static float Largest(float[] days, int[] slots)
+        {
+            float best = 0f;
+            if (days != null && slots != null) for (int i = 0; i < days.Length && i < slots.Length; i++) { float c = ClampDays(days[i], slots[i]); if (c > best) best = c; }
+            return best;
+        }
+
+        // The Reserve setting as the mod uses it: 0 to the slot's limit (3 days, 10 for concrete ties), anything unreadable
+        // (NaN) the default. The slot is required: there is no overload without it, so no caller can forget the limit.
+        internal static float ClampDays(float days, int slot)
         {
             if (float.IsNaN(days)) return DefaultDays;
             if (days < MinDays) return MinDays;
-            if (days > MaxDays) return MaxDays;
+            float max = MaxFor(slot);
+            if (days > max) return max;
             return days;
         }
 
         // Reserve 0 is off: the pile is shared again, as in the base game.
-        internal static bool IsOn(float days) => ClampDays(days) > 0f;
+        internal static bool IsOn(float days, int slot) => ClampDays(days, slot) > 0f;
 
         // Reserve days x the plant's own prediction of a day's production at its current tier
         // (IndustryLoaderBase.PredictQuantityProducedInNextDay(GetContractMultiplier()), which is 0 at tier 0 and ignores
         // inputs, as the game's own ordering does). Never negative, never NaN.
-        internal static float ReserveCap(float days, float perDay)
+        internal static float ReserveCap(float days, float perDay, int slot)
         {
-            float d = ClampDays(days);
+            float d = ClampDays(days, slot);
             if (float.IsNaN(perDay) || float.IsInfinity(perDay) || perDay <= 0f || d <= 0f) return 0f;
             double cap = (double)d * perDay;
             return cap >= float.MaxValue ? float.MaxValue : (float)cap;
@@ -163,6 +184,6 @@ namespace MowProducerPriority
         }
 
         // Days for a log line or the settings text: "1", "0.5", "2.25".
-        internal static string Days(float d) => ClampDays(d).ToString("0.##", CultureInfo.InvariantCulture);
+        internal static string Days(float d, int slot) => ClampDays(d, slot).ToString("0.##", CultureInfo.InvariantCulture);
     }
 }

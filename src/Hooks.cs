@@ -10,14 +10,14 @@ using Model.Ops.Definition;
 namespace MowProducerPriority
 {
     // The five patches, applied by hand on the members Reflect resolved (no attributes, so nothing here is swept in by
-    // anyone's PatchAll). All or nothing: Main unpatches everything if one of them throws.
+    // anyone's PatchAll). Applied once per process and never taken off; a failure leaves Main's off state, which every hook obeys.
     //
     // IndustryContext is a readonly struct, so its two hooks take it typed and by value
     // (IndustryContext __instance), never as object: Harmony 2.2.2 refuses to build an object-typed instance argument on a
     // struct method (invalid IL), and on newer Harmony an object __instance is a fresh box on every call, so it can never
     // be matched with the box OrderCars was handed. Other arguments bind by position (__0, __1), so a renamed parameter
     // can't stop a patch binding. Every patch is tested on the game's own assemblies under
-    // mono, with Harmony 2.2.2 and with 2.3.6: each one applies and works.
+    // mono, with the older and the newer Harmony: each one applies and works.
     //
     // Every patch body: off (Switch.Live false) means return at once; anything thrown is caught and counted (Plants.Failed,
     // which stands the mod down after 5), so the game's own code always runs as it would have.

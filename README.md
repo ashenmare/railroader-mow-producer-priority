@@ -2,7 +2,7 @@
 
 **Nexus Mods** https://www.nexusmods.com/railroader/mods/2042
 
-This is the source of MoW Producer Priority 1.0.0. The ready-made zip is on the Nexus page.
+This is the source of MoW Producer Priority 1.1.2. The ready-made zip is on the Nexus page.
 
 Your maintenance of way cars come first at the plants that make their loads.
 
@@ -20,10 +20,14 @@ With MoW Producer Priority each of those plants keeps a reserve just for MoW, on
 - Once the reserve is full, the plant ships as usual. It never stops working because MoW isn't buying.
 - The plant's industry panel shows both piles: "MoW reserve" and "Shipping pile".
 Each reserve holds one day of what the plant makes at its current contract tier, by default. Ties, ballast, concrete,
-rails and bridge parts each have their own size (SETTINGS below).
+rails, bridge parts and concrete ties each have their own size (SETTINGS below).
 It works out which plants by itself, so it works on other maps too: any industry with a loader and a MoW seller for
 the same load.
 Good to know:
+- Why concrete ties go to 10 days: a concrete tie weighs about 700 lb against about 200 for a wood one, and a reserve is days of
+  what the plant makes, so the same number of days is a much bigger pile. The Scott Concrete Ties plant makes 1,000,000 lb a day
+  at full contract, so 10 days is up to 10,000,000 lb, about 14,000 ties. While a reserve is filling, what the plant makes goes
+  to it first, so at a large size the plant ships fewer ties until it is full.
 - The first time you load a save with the mod, each reserve fills from its plant's shipping pile right away, up to a
   day of what the plant makes (at Scott, up to 1.5 million pounds of ties), so the shipping pile drops by that much,
   once. After that the reserve is extra room on top of the shipping pile. When nobody hauls the loads and both are
@@ -56,13 +60,15 @@ host's MoW cars then buy from the shipping pile).
 
 ## Settings
 Preferences (main menu or Esc menu) > Mods > MoW Producer Priority:
-- "Ties reserve (days)", "Ballast reserve (days)", "Concrete reserve (days)", "Rails (days)", "Bridge parts (days)": how
-  big each reserve is, in days of what the plant makes of that load at its current contract tier. 0 to 3, default 1 each. 0 turns that load's reserve off:
+- "Ties reserve (days)", "Ballast reserve (days)", "Concrete reserve (days)", "Rails reserve (days)", "Bridge parts reserve (days)",
+  "Concrete ties reserve (days)": how big each reserve is, in days of what the plant makes of that load at its current
+  contract tier. 0 to 3, default 1 each; concrete ties go up to 10. 0 turns that load's reserve off:
   what fits goes back on its shipping pile at once, and that pile is shared again, as in the base game. If a shipping
   pile is too full to take all of its reserve, the rest stays in the reserve for your MoW cars until they buy it down,
   or until the shipping pile has room for all of it; until then that plant keeps its two piles for that load. At 2 or
   3 days a full reserve can be bigger than the whole shipping pile, so then only your MoW cars empty it.
-- Which load uses which size: "Ties" is rr/ties and the Concrete Ties mod's concrete tie; "Ballast" is rr/ballast;
+- Which load uses which size: "Ties" is rr/ties; "Concrete ties" is ashenmare/concrete-tie (not rr/concrete,
+  which is "Concrete": cement); "Ballast" is rr/ballast;
   "Concrete" is rr/concrete; "Rails" is rr/rails; "Bridge parts" is rr/bridge-parts-steel and rr/bridge-parts-wood. The stock map has no plant that sells rails or bridge parts to MoW, so those two sizes matter
   only with a map mod that adds one.
 - "Other loads (days)": the same, for any other load on another map's plant. 0 to 3, default 1. On the stock map
@@ -77,8 +83,9 @@ until you move a slider. The new sizes are kept from your first Save. Until then
 "Reset to defaults" goes back to it (0 if you had it off) rather than to 1, until you restart the game after your first
 Save; from then on it goes to 1.
 Updating from 0.2.x: "Rails" and "Bridge parts" start at your "Other loads" size, which is what rails and bridge parts
-used before, so nothing changes until you move a slider. A concrete tie from the Concrete Ties mod now uses the "Ties"
-size instead of "Other loads", so if those two differ its reserve follows the Ties size (on if Ties is above 0).
+used before, so nothing changes until you move a slider.
+Updating from 1.0.0: "Concrete ties" starts at your "Ties" size (1.0.0 used the Ties size for them), so nothing changes
+until you move that slider. A Ties size you had typed into settings.json above 3 counts as 3 there, as it did.
 
 ## Removing it
 Whatever the reserves held when you last saved stays in the save, unused: without the mod the game never looks at it,
@@ -97,7 +104,11 @@ are kept), when a plant orders fewer empties ("order"), about once a minute for 
 when you save the settings. This mod's own log lines never show your home folder or account name.
 
 ## Changes
-1.0.0: New: "Rails (days)" and "Bridge parts (days)" reserve sizes, for map mods whose plants sell rails or bridge parts. Concrete ties from the Concrete Ties mod use the Ties size.
+1.1.2: carries the newest shared debug log code; texts say concrete ties.
+1.1.1: Changed: the "Concrete ties reserve (days)" tooltip is one short sentence.
+1.1.0: New: "Concrete ties reserve (days)", its own size for concrete ties (ashenmare/concrete-tie), up to 10 days (the other sizes stay 0 to 3). It starts at your Ties size.
+   Changed: the labels read "Rails reserve (days)" and "Bridge parts reserve (days)". The mod no longer takes its hooks off when it is unticked; they stay inert until the game restarts.
+1.0.0: New: "Rails (days)" and "Bridge parts (days)" reserve sizes, for map mods whose plants sell rails or bridge parts. Concrete ties use the Ties size.
 0.2.3: Quieter: no more lines in Player.log during play. The "Log decisions" setting is now "Debug log (for bug reports)", which writes to its own file.
 0.2.2: the settings use the shared settings menu's Revision 10, with a search box in the Mods tab. Reserves, the feed and the saved sizes work as in 0.2.1.
 0.2.1:

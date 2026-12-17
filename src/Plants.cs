@@ -228,7 +228,7 @@ namespace MowProducerPriority
                 if (DebugLog.On) DebugLog.Event(Main.Id, "client", "panelsApart", shown, "plants", All.Count, "names", names);
                 return;
             }
-            // 0.2.0: each pile follows its own type's size. A type at 0 is shared as in the base game (what its save-held
+            // Each pile follows its own type's size. A type at 0 is shared as in the base game (what its save-held
             // reserve can put back does); the rest are kept.
             MergeLeftovers(out double back, out double kept);
             int split = SplitAll(true);
@@ -370,7 +370,7 @@ namespace MowProducerPriority
                 if (string.IsNullOrEmpty(id)) continue;
                 IndustryLoader loader = null;
                 int loadersOnIt = 0, sellersOnIt = 0;
-                // , C21: IndustryLoader.load (Load) and Load.id (string).
+                // IndustryLoader.load (Load) and Load.id (string).
                 foreach (IndustryLoader l in loaders) if (l.load != null && l.load.id == id) { loader = l; loadersOnIt++; }
                 foreach (IndustrySeller s in sellers) if (s.loadId == id) sellersOnIt++;
                 if (loadersOnIt == 0) continue;
@@ -637,18 +637,18 @@ namespace MowProducerPriority
             return false;
         }
 
-        // Industry and IndustryComponent are plain C# classes (, C27), so this is only a null check: they are
+        // Industry and IndustryComponent are plain C# classes, so this is only a null check: they are
         // never destroyed under the mod while it holds them.
         private static bool Alive(Pair p) => p.Industry != null && p.Seller != null && p.Loader != null;
 
         // ---- the cap ----
 
         // Reserve days x what the plant makes in a day at its current tier, read live: a contract change, Quick Turn's
-        // fields and a Preferences save all show at the next use. , C18.
+        // fields and a Preferences save all show at the next use.
         private static float Cap(Pair p)
         {
             float tier = p.Industry.GetContractMultiplier();   // 1 without contracts, 0 with no contract, else the tier's percent
-            return Logic.ReserveCap(DaysOf(p), PredictAt(p.Loader, tier));
+            return Logic.ReserveCap(DaysOf(p), PredictAt(p.Loader, tier), Logic.TypeOf(p.LoadId));
         }
 
         // The pair is keeping its reserve now: the host, split, not draining, the MoW seller unlocked by progression.
@@ -658,7 +658,7 @@ namespace MowProducerPriority
         // This pile's reserve size in days: its load type's setting (Logic.TypeOf), read live.
         private static float DaysOf(Pair p) => Main.Settings.DaysFor(p.LoadId);
 
-        private static bool On(Pair p) => Logic.IsOn(DaysOf(p));
+        private static bool On(Pair p) => DaysOf(p) > 0f;   // DaysOf is already clamped to the slot's range
 
         // ---- the hooks' work ----
 
@@ -680,7 +680,7 @@ namespace MowProducerPriority
                 float m = Logic.TopUp(shipping, reserve, cap);
                 if (m <= 0f) continue;
                 // Onto the reserve, then off the shipping pile (a failure between can add, never lose). m is already within
-                // the room; float.MaxValue so a rounding clamp can't drop a crumb. , C26.
+                // the room; float.MaxValue so a rounding clamp can't drop a crumb.
                 st.AddToStorage(p.Load, m, float.MaxValue, p.ReservePrefix);
                 st.RemoveFromStorage(p.Load, m, p.ShippingPrefix);
                 p.FromShipping += m;
@@ -710,7 +710,7 @@ namespace MowProducerPriority
         internal static void FillFirst(IndustryContext context, Load load, ref float quantity)
         {
             if (!_host || !_anySplit || load == null || !(quantity > 0f) || !LoadIds.Contains(load.id)) return;
-            // , C14: the producer's own context: the formula's output, or the quarry loader's production line.
+            // The producer's own context: the formula's output, or the quarry loader's production line.
             if (!(Reflect.ContextComponent.GetValue(context) is IndustryComponent c) || !ByProducer.TryGetValue(c, out Pair[] pairs)) return;
             Pair p = null;
             foreach (Pair q in pairs) if (q.LoadId == load.id) { p = q; break; }
@@ -812,14 +812,15 @@ namespace MowProducerPriority
             return false;
         }
 
-        // The feed's top-level reserveDays (0.2.0): the largest size among the piles found, else among all the settings, so a
+        // The feed's top-level reserveDays: the largest size among the piles found, else among all the settings, so a
         // reader that knows one number still gets one, and 0 only when everything is off.
         internal static float FeedReserveDays()
         {
             if (All.Count == 0) return Logic.Largest(Main.Settings.All());
             var d = new float[All.Count];
-            for (int i = 0; i < d.Length; i++) d[i] = DaysOf(All[i]);
-            return Logic.Largest(d);
+            var slots = new int[All.Count];
+            for (int i = 0; i < d.Length; i++) { d[i] = DaysOf(All[i]); slots[i] = Logic.TypeOf(All[i].LoadId); }
+            return Logic.Largest(d, slots);
         }
 
         // One plain dictionary per pile, in the order found. stock is the seller's own key (replicated, so right on every

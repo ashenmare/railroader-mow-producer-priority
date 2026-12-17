@@ -11,8 +11,8 @@ namespace MowProducerPriority
 {
     internal sealed class Settings
     {
-        // Days of the plant's production kept for MoW on top of its shipping pile, 0 to 3 (Logic.ClampDays), one size per
-        // load type (0.2.0). 0 is off for that type: its pile is shared as in the base game. Read live: a save in
+        // Days of the plant's production kept for MoW on top of its shipping pile, 0 to 3 (0 to 10 for concrete ties; Logic.ClampDays), one size per
+        // load type. 0 is off for that type: its pile is shared as in the base game. Read live: a save in
         // Preferences > Mods takes effect at once. The host's counts; a client's changes nothing.
         // reserveDays is the key 0.1.x wrote: it is now the size for loads without a row of their own (another map's
         // plants), and the value an old file's missing per-type keys start from (Migrate).
@@ -21,6 +21,8 @@ namespace MowProducerPriority
         public float reserveDaysConcrete = Logic.DefaultDays;
         public float reserveDaysRails = Logic.DefaultDays;
         public float reserveDaysBridge = Logic.DefaultDays;
+        // Concrete ties, 0 to 10 days; a file without it starts from the Ties value (Migrate).
+        public float reserveDaysConcreteTies = Logic.DefaultDays;
         public float reserveDays = Logic.DefaultDays;
         // The shared debug log's switch (DebugLog.cs): one switch for every ashenmare mod, so this is only this mod's copy of it.
         // The reserves' moves and each reserve-aware order go to that log, never to Player.log.
@@ -35,20 +37,21 @@ namespace MowProducerPriority
                 case Logic.Concrete: return reserveDaysConcrete;
                 case Logic.Rails: return reserveDaysRails;
                 case Logic.Bridge: return reserveDaysBridge;
+                case Logic.ConcreteTies: return reserveDaysConcreteTies;
                 case Logic.Other: return reserveDays;
                 default: throw new ArgumentOutOfRangeException(nameof(slot));
             }
         }
 
-        internal float DaysFor(string loadId) => Logic.ClampDays(DaysAt(Logic.TypeOf(loadId)));
+        internal float DaysFor(string loadId) { int slot = Logic.TypeOf(loadId); return Logic.ClampDays(DaysAt(slot), slot); }
 
-        internal float[] All() => new[] { reserveDaysTies, reserveDaysBallast, reserveDaysConcrete, reserveDaysRails, reserveDaysBridge, reserveDays };
+        internal float[] All() => new[] { reserveDaysTies, reserveDaysBallast, reserveDaysConcrete, reserveDaysRails, reserveDaysBridge, reserveDaysConcreteTies, reserveDays };
 
-        // "ties 1, ballast 1, concrete 1, rails 1, bridge parts 1, other loads 1" for a log line.
+        // "ties 1, ballast 1, concrete 1, rails 1, bridge parts 1, concrete ties 1, other loads 1" for a log line.
         internal string Describe()
         {
             var parts = new string[Logic.TypeCount];
-            for (int i = 0; i < parts.Length; i++) parts[i] = Logic.TypeNames[i] + " " + Logic.Days(DaysAt(i));
+            for (int i = 0; i < parts.Length; i++) parts[i] = Logic.TypeNames[i] + " " + Logic.Days(DaysAt(i), i);
             return string.Join(", ", parts);
         }
 
@@ -63,7 +66,9 @@ namespace MowProducerPriority
                 string key = Logic.TypeKeys[i];
                 if (Read(file, key) != null) continue;
                 absent?.Add(key);
-                float v = Logic.Inherit(null, legacy);
+                // Concrete ties start from the Ties size this file has (Ties is migrated first, slot 0), so an older file
+                // keeps what the mod did; every other slot from the old single key.
+                float v = i == Logic.ConcreteTies ? Logic.InheritConcreteTies(null, reserveDaysTies) : Logic.Inherit(null, legacy);
                 switch (i)
                 {
                     case Logic.Ties: reserveDaysTies = v; break;
@@ -71,6 +76,7 @@ namespace MowProducerPriority
                     case Logic.Concrete: reserveDaysConcrete = v; break;
                     case Logic.Rails: reserveDaysRails = v; break;
                     case Logic.Bridge: reserveDaysBridge = v; break;
+                    case Logic.ConcreteTies: reserveDaysConcreteTies = v; break;
                     default: throw new ArgumentOutOfRangeException(nameof(i));
                 }
             }
@@ -96,8 +102,8 @@ namespace MowProducerPriority
     // a client's copy splits its sellers too, so its industry panels show the same two piles as the host's.
     //
     // Mod load resolves every game member the mod reaches by reflection (Reflect.Resolve) and patches nothing unless all of
-    // them are there; then it applies the five patches (Hooks.Patch), all or nothing. Either way a game update that breaks
-    // it leaves one warning and a vanilla game.
+    // them are there; then it applies the five patches (Hooks.Patch) once per process and never takes them off.
+    // Either way a game update that breaks it leaves one warning and a vanilla game.
     // The class-load rule: Mono loads every class a method names when it compiles that method,
     // before the method's own try runs, so the lifecycle methods name no game-typed class of ours (Plants, Reflect, Hooks)
     // and reach them only through the NoInlining trampolines below, each called inside a try. Switch and Logic are
@@ -109,11 +115,16 @@ namespace MowProducerPriority
         private const string HarmonyId = "ashenmare.mow-producer-priority";
         internal static IModLogger Log;
         internal static Settings Settings = new Settings();
-        // The per-type keys the settings.json read at load didn't have, and the value each started from (0.2.0 migration):
+        // The per-type keys the settings.json read at load didn't have, and the value each started from (the migration):
         // the settings rows show that value, not a bare default, until the player saves.
         private static readonly Dictionary<string, float> Inherited = new Dictionary<string, float>();
         private static readonly HashSet<string> Logged = new HashSet<string>();
-        private Harmony _harmony;
+        // Patch once per process, never unpatch: a mod-set change reloads this mod on the same cached assembly, and
+        // taking Harmony patches off and putting them on again crashed the game for another mod. The patches go on at the first
+        // load that gets that far (tried once: a failure stays failed until a restart) and then stay; Switch.Live is what turns them off
+        // and on, and every hook returns at once while it is false.
+        private static bool _patchTried, _patched;
+        private static Harmony _harmony;
         private static bool _ready;   // every member resolved and every patch in: the world callbacks may run
 
         internal const string Id = "mow-producer-priority";
@@ -133,10 +144,9 @@ namespace MowProducerPriority
             _ready = false;
             Switch.Live = false;
             Api.Reset();
-            _harmony = new Harmony(HarmonyId);
-            // A second OnModLoad with no unload between must not patch twice: every patch of ours comes off first, so each
-            // hook runs once (twice would run every hook twice, and the order's deficit would come off twice).
-            try { _harmony.UnpatchAll(HarmonyId); } catch (Exception) { }
+            // A second OnModLoad (an unload and load between, or none) patches nothing again: each hook is on once
+            // (twice would run every hook twice, and the order's deficit would come off twice).
+            if (_harmony == null) _harmony = new Harmony(HarmonyId);
             string missing;
             try
             {
@@ -155,22 +165,31 @@ namespace MowProducerPriority
                             + "); nothing is patched and every pile stays shared");
                 return;
             }
-            try { PatchGame(_harmony); }
-            catch (Exception e)
+            if (_patchTried && !_patched)
             {
-                try { _harmony.UnpatchAll(HarmonyId); } catch (Exception) { }
-                Log.Warning("MoW Producer Priority is incompatible with this game version (a hook wouldn't go on); nothing is patched and every pile stays shared: "
-                            + PathClean.CleanText(e.ToString(), 4000));
+                Log.Warning("MoW Producer Priority: its hooks didn't go on earlier this session, so every pile stays shared; restart the game to try again");
                 return;
+            }
+            if (!_patchTried)
+            {
+                _patchTried = true;
+                try { PatchGame(_harmony); _patched = true; }
+                catch (Exception e)
+                {
+                    // Never unpatched: whatever went on stays, and every hook is inert while Switch.Live is false.
+                    Log.Warning("MoW Producer Priority is incompatible with this game version (a hook wouldn't go on); its hooks stay off and every pile stays shared: "
+                                + PathClean.CleanText(e.ToString(), 4000));
+                    return;
+                }
             }
             _ready = true;
             Switch.Live = true;
-            // 0.1.5: the feed goes on the shared Mod Feeds list (ModFeeds.cs) so any mod can find it; a refusal (another mod
+            // The feed goes on the shared Mod Feeds list (ModFeeds.cs) so any mod can find it; a refusal (another mod
             // holds the id) is one log line. ModFeeds and Api name no game type, so this is safe here.
             try { if (!PublishFeed()) Log.Warning("MoW Producer Priority: another mod already publishes the feed id \"" + Api.Feed + "\", so this one isn't listed"); }
             catch (Exception) { }
             Log.Info("MoW Producer Priority loaded: a plant's MoW seller gets its own pile, filled first (Reserve days: " + Settings.Describe()
-                     + (Logic.IsOn(Logic.Largest(Settings.All())) ? "" : ", so off")
+                     + (Logic.Largest(Settings.All()) > 0f ? "" : ", so off")
                      + "; every player needs it, and the host's game keeps the reserves)");
             try { SettingsUi.Start(_harmony, settingsPath); }
             catch (Exception e)
@@ -189,7 +208,7 @@ namespace MowProducerPriority
             var fields = new Dictionary<string, string>
             {
                 { "active", "this game keeps MoW reserves now: the mod is running, this game is the host or single player, and at least one pile is kept" },
-                { "reserveDays", "the largest of this game's reserve sizes, in days of production (0 to 3), kept for readers that know one number: 0 only when every size is 0; each pile's own size is its days" },
+                { "reserveDays", "the largest of this game's reserve sizes, in days of production (0 to 10), kept for readers that know one number: 0 only when every size is 0; each pile's own size is its days" },
                 { "piles", "one entry per MoW reserve pile found: industryId, loadId, sellerId, stock and cap (in the load's units), days, active" },
             };
             return ModFeeds.Publish(Api.Feed, Api.Read, "MoW Producer Priority", "MoW Producer Priority", version, Api.Version, fields);
@@ -197,7 +216,7 @@ namespace MowProducerPriority
 
         // The off state first, so every hook is inert from here; then, where a world is still loaded, what fits of each
         // reserve back onto its shipping pile and every pile shared again (the rest stays in the seller's key, so in the
-        // save, unused until a save loads with the mod running); then the patches off, in their own try. In the game a
+        // save, unused until a save loads with the mod running). The patches are not taken off. In the game a
         // mod-set change runs OnWorldUnload first, so this usually finds no world.
         public void OnModUnload()
         {
@@ -209,10 +228,9 @@ namespace MowProducerPriority
                 try { StopPlants(); } catch (Exception) { }
             }
             try { DebugLog.Forget(Id); } catch (Exception) { }
-            try { _harmony?.UnpatchAll(HarmonyId); }
-            catch (Exception e) { Log?.Warning("MoW Producer Priority: couldn't take its hooks off: " + PathClean.CleanText(e.Message)); }
-            _harmony = null;
+            // No unpatch: the hooks stay on the game's methods, inert, until the game restarts.
             _ready = false;
+            Log?.Info("MoW Producer Priority is off; its hooks stay until the game restarts");
         }
 
         // After the save is restored and the scheduler started: find this railroad's piles and split them (every machine;
@@ -279,7 +297,7 @@ namespace MowProducerPriority
             {
                 Settings.debugLog = on;
                 MirrorDebug(on);
-                if (DebugLog.On && on) DebugLog.Event(Id, "settings", "days", Settings.Describe(), "allOff", !Logic.IsOn(Logic.Largest(Settings.All())));
+                if (DebugLog.On && on) DebugLog.Event(Id, "settings", "days", Settings.Describe(), "allOff", !(Logic.Largest(Settings.All()) > 0f));
             });
         }
 
@@ -320,13 +338,13 @@ namespace MowProducerPriority
                 else if (Settings.debugLog != DebugLog.On) DebugLog.Set(Settings.debugLog);
             }
             catch (Exception) { }
-            if (DebugLog.On) DebugLog.Event(Id, "settings", "days", Settings.Describe(), "allOff", !Logic.IsOn(Logic.Largest(Settings.All())));
+            if (DebugLog.On) DebugLog.Event(Id, "settings", "days", Settings.Describe(), "allOff", !(Logic.Largest(Settings.All()) > 0f));
             if (_ready) ApplyPlants();
         }
 
         // What the settings row of this key starts from where the file lacks it: the old single Reserve's value on the first
         // run after an update (the player's size carried over), else the default.
-        internal static float RowDefault(string key) => Inherited.TryGetValue(key, out float v) ? Logic.ClampDays(v) : Logic.DefaultDays;
+        internal static float RowDefault(string key) => Inherited.TryGetValue(key, out float v) ? Logic.ClampDays(v, Array.IndexOf(Logic.TypeKeys, key)) : Logic.DefaultDays;
 
         // Mono puts the file's whole path, and so the player's account name, into an IO exception's message ("Access to
         // the path ... is denied."), and Player.log goes with bug reports: both logs below take it through PathClean.
@@ -340,7 +358,7 @@ namespace MowProducerPriority
                     // An empty or blank file reads as the defaults, silently (as in 0.1.x).
                     if (string.IsNullOrWhiteSpace(text)) return new Settings();
                     Settings read = JsonConvert.DeserializeObject<Settings>(text) ?? new Settings();
-                    // 0.2.0: a file without the per-type keys (0.1.x wrote only reserveDays) carries its size over to them.
+                    // A file without the per-type keys (older versions wrote only reserveDays) carries its size over to them.
                     if (JToken.Parse(text) is JObject file)
                     {
                         var absent = new List<string>();
@@ -385,8 +403,9 @@ namespace MowProducerPriority
                 ReserveRow(Logic.Ties, "Ties reserve (days)", "Days of production kept for MoW ties. 0 is off."),
                 ReserveRow(Logic.Ballast, "Ballast reserve (days)", "Days of production kept for MoW ballast. 0 is off."),
                 ReserveRow(Logic.Concrete, "Concrete reserve (days)", "Days of production kept for MoW concrete. 0 is off."),
-                ReserveRow(Logic.Rails, "Rails (days)", "Days of production kept for MoW rails. 0 is off."),
-                ReserveRow(Logic.Bridge, "Bridge parts (days)", "Days of production kept for MoW bridge parts. 0 is off."),
+                ReserveRow(Logic.Rails, "Rails reserve (days)", "Days of production kept for MoW rails. 0 is off."),
+                ReserveRow(Logic.Bridge, "Bridge parts reserve (days)", "Days of production kept for MoW bridge parts. 0 is off."),
+                ReserveRow(Logic.ConcreteTies, "Concrete ties reserve (days)", "Days of output kept for MoW concrete ties (0 to 10). 0 is off."),
                 ReserveRow(Logic.Other, "Other loads (days)", "Plants on other maps. 0 is off."),
                 SettingField.Bool("debugLog", "Debug log (for bug reports)", false, true,
                     "Writes Documents/Railroader/Logs; send the file with a bug report."),
@@ -396,12 +415,12 @@ namespace MowProducerPriority
             PreferencesModsTab.Add(harmony, b => (_section as SettingsSection)?.Build(b, true), m => Main.Log?.Warning("MoW Producer Priority: " + m));
         }
 
-        // One slider per load type, 0 to 3 days in half days. A row whose key an old file lacks starts from the old single
+        // One slider per load type, 0 to 3 days in half days (concrete ties 0 to 10). A row whose key an old file lacks starts from the old single
         // Reserve's value (Main.RowDefault), so the row shows what the mod uses.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static SettingField ReserveRow(int slot, string label, string help) =>
             SettingField.FloatSlider(Logic.TypeKeys[slot], label, slot == Logic.Other ? Logic.DefaultDays : Main.RowDefault(Logic.TypeKeys[slot]),
-                Logic.MinDays, Logic.MaxDays, 0.5, 1, true, help, "Off", "3 days");
+                Logic.MinDays, Logic.MaxFor(slot), 0.5, 1, true, help, "Off", slot == Logic.ConcreteTies ? "10 days" : "3 days");
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Stop()
